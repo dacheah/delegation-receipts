@@ -33,6 +33,7 @@ Pure functions over plain data — no Hermes import, no I/O — so routing is te
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Mapping
 
 logger = logging.getLogger(__name__)
@@ -141,13 +142,49 @@ def option_parameter(config: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
+def profiles_for(config: Mapping[str, Any]) -> dict[str, str]:
+    """Only explicit grants to receipts count, never another backend's profile list."""
+    backends = config.get("backends") if isinstance(config, Mapping) else None
+    settings = backends.get("receipts") if isinstance(backends, Mapping) else None
+    entries = settings.get("profiles") if isinstance(settings, Mapping) else None
+    if not isinstance(entries, list):
+        return {}
+    profiles: dict[str, str] = {}
+    for index, entry in enumerate(entries):
+        name = entry.get("name") if isinstance(entry, Mapping) else None
+        # Match Hermes profile IDs without importing the host. Never normalize a grant.
+        if not isinstance(name, str) or name == "default" or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", name):
+            _warn_once("delegation.backends.receipts.profiles[%d] has an invalid name; skipped.", index)
+            continue
+        profiles.setdefault(name, _text(entry, "description"))
+    return profiles
+
+
+def task_parameters(config: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    fields = option_parameter(config)
+    profiles = profiles_for(config)
+    if profiles:
+        lines = ["Run as a listed Hermes profile instead of choosing a model option."]
+        lines.extend(f"{name}: {desc}" if desc else name for name, desc in profiles.items())
+        fields["profile"] = {"type": "string", "enum": list(profiles), "description": "\n".join(lines)}
+    return fields
+
+
 def resolve_route(task: Mapping[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
-    """The route for one task: the chosen option, else the configured default, else the parent's.
+    """An explicit profile takes no model overrides. Otherwise keep model_map routing.
 
     An empty dict means "inherit the parent's route", which is what core does for an unset
     ``delegation`` section. A chosen value outside the enum has already been refused by core; a
     ``default`` naming a missing option is warned once and ignored rather than failing the task.
     """
+    if "profile" in task:
+        if PARAMETER in task:
+            raise ValueError("Choose either profile or option for a task, not both.")
+        name = task["profile"]
+        if not isinstance(name, str) or name not in profiles_for(config):
+            raise ValueError("Profile is not on the receipts allowlist.")
+        return {"profile": name, "label": name}
+
     options = options_for(config)
     if not options:
         return {}

@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from .engine import Verdict, parse_receipt, verify
-from .routing import option_parameter, options_for, resolve_route
+from . import routing
 
 def is_receipts_backend_active(config: Mapping[str, Any] | None) -> bool:
     """True only when the resolved ``delegation.backend`` is this plugin's backend."""
@@ -199,16 +199,10 @@ def _host_rerun(ctx: Any) -> bool:
 
 
 def _provider_class(ctx: Any = None) -> type:
-    from agent.delegation_provider import DelegationProvider
+    from agent.delegation_provider import DelegationProvider, DelegationRouteError
 
     class ReceiptsDelegationProvider(DelegationProvider):
-        """Verify every child's receipt, and keep the user's model routes working.
-
-        ``delegation.backend`` is exclusive in Hermes, so replacing ``model_map`` with this backend
-        would otherwise cost the user their per-task routing. Instead the provider reads the same
-        ``delegation.backends.model_map`` block and answers routes exactly as that backend would,
-        then requires the receipt on top. Installing this is a drop-in switch, not a downgrade.
-        """
+        """Check receipts on model routes and explicitly allowed specialist profiles."""
 
         def __init__(self) -> None:
             # Captured at load, so the prompt prefix stays stable for the life of the process.
@@ -232,19 +226,23 @@ def _provider_class(ctx: Any = None) -> type:
             )
 
         def task_parameters(self, config: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
-            # Same `option` enum as model_map, so a task can still choose its route per subagent.
-            return option_parameter(config)
+            return routing.task_parameters(config)
 
         def description(self, config: Mapping[str, Any]) -> str:
-            if options_for(config):
+            if routing.profiles_for(config):
+                note = "Use `profile` to run a task as a listed specialist."
+                if routing.options_for(config):
+                    note += " Choose `profile` or `option` per task, never both."
+                return f"{note} Receipts apply to all tasks.\n\n{self._contract}"
+            if routing.options_for(config):
                 return f"{ROUTE_NOTE}\n\n{self._contract}"
             return self._contract
 
         def route_task(self, task: Mapping[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
-            # The route comes from the user's own model_map block; an empty answer means the child
-            # inherits the parent's route, which is core's behaviour for an unset delegation
-            # section. This plugin changes what is checked, never which model runs.
-            return resolve_route(task, config)
+            try:
+                return routing.resolve_route(task, config)
+            except ValueError as exc:
+                raise DelegationRouteError(str(exc)) from exc
 
     return ReceiptsDelegationProvider
 

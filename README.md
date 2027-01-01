@@ -62,6 +62,39 @@ ledger; `hermes receipts ledger` prints the last rows in full.
 Without the backend set, the hooks still run and still check receipts, but no child is *told* to
 write one — so almost everything comes back `missing`.
 
+## Optional profile routes
+
+Keep `receipts` as the active backend. To send one task to a specialist and another to a
+named model in the same `delegate_task` call, list the profiles you trust under `receipts`:
+
+```yaml
+delegation:
+  backend: receipts
+  backends:
+    receipts:
+      profiles:
+        - {name: qa, description: Check a build independently}
+    model_map:
+      options:
+        - {name: fast, description: Sort short lists, provider: deepseek, model: deepseek-flash}
+```
+
+Start a new session. For example, with an existing `qa` profile:
+
+```json
+{"tasks": [{"goal": "Check the build", "profile": "qa"}, {"goal": "Sort the release notes", "option": "fast"}]}
+```
+
+Use at most one selector per task. A profile uses its own model, not the `model_map` default.
+With neither selector, the configured model default still applies, otherwise the child inherits
+the parent route. Both kinds of task use the same receipt checks. An unlisted profile or both
+selectors on one task cause Hermes to refuse that task.
+
+The list is empty by default. It never imports permissions from `profile_routes`. Each entry
+allows Hermes to run as that profile, including use of its credentials and skills. Only grant
+trusted profiles: on some Hermes versions (including 1.1.2) children can inherit tools from the
+parent. A profile is not a sandbox.
+
 ## What is checked
 
 | Check | Failure verdict |
